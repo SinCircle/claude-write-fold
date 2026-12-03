@@ -1,6 +1,7 @@
 // Structural adapter for the native Claude Code fullscreen grouping pipeline.
 // All matches are unique, token-aware, and checked before any output is written.
 import fs from 'node:fs';
+import {pathToFileURL} from 'node:url';
 import {parse, tokenizer} from './vendor/acorn.mjs';
 
 export const revision = '23-tool-interruptions';
@@ -599,7 +600,7 @@ export function adaptAgentFooter(source){
   return ed.finish();
 }
 
-if(process.argv[1]&&import.meta.url===new URL('file:///'+process.argv[1].replaceAll('\\','/')).href){
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   try{
     const manifestPath=process.argv[2];insist(manifestPath,'Usage: node adapter.mjs manifest.json');
     const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8')),report={revision,modules:[]};

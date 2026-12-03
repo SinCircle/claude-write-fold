@@ -11,6 +11,11 @@
 !/claude-write-fold.cmd
 !/restore-original.cmd
 
+!/release/
+/release/*
+!/release/Setup.cs
+!/release/build_windows.py
+
 !/vendor/
 /vendor/*
 !/vendor/acorn.mjs
@@ -19,6 +24,7 @@
 !/tests/
 /tests/*
 !/tests/check_adapter.py
+!/tests/check_installer.py
 !/tests/test-adapter.mjs
 !/tests/test-footer.mjs
 

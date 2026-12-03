@@ -2,6 +2,23 @@
 
 Windows x64 上的 Claude Code 显示补丁：将普通 `Write`、`Edit`、`NotebookEdit`、`WebFetch`、`WebSearch` 纳入原生工具合并块，工作中只显示最后一项的原生结果预览。
 
+## 一键安装（Windows x64）
+
+1. 确认已装好 Windows x64 原生版 Claude Code。[Claude Code 安装说明](https://code.claude.com/docs/en/setup)
+2. 下载并双击 **[Claude-Write-Fold-Setup-Windows-x64.exe](https://github.com/SinCircle/claude-write-fold/releases/latest/download/Claude-Write-Fold-Setup-Windows-x64.exe)**。安装器自带 Python 和 Node.js，可离线运行。它会找到当前版本，备份原版，验证补丁并安装。
+3. 看到 `Done` 后重新打开 Claude Code，照常运行 `claude` 或 `claude --resume`。以后 Claude Code 升级，可以再次运行安装器。
+
+默认备份保存在 `%LOCALAPPDATA%\Claude Write Fold`。**以前用源码版安装过的用户**，请先把 EXE 放到原来含有 `install.json` 和 `backup_org` 的目录再双击，它会沿用那里的备份。
+
+如需恢复原版，在下载目录打开 PowerShell，运行第一条命令。第二条命令可以检查自定义路径下的安装，把 `--check` 换成 `--install` 即可安装。
+
+```powershell
+.\Claude-Write-Fold-Setup-Windows-x64.exe --restore
+.\Claude-Write-Fold-Setup-Windows-x64.exe --check --source 'D:\Tools\claude.exe'
+```
+
+## 折叠行为
+
 - Write 保留代码预览，Edit 保留红绿差异，NotebookEdit 保留单元格内容。
 - Fetch、Web Search 复用原生结果预览，完成后汇总网页和查询次数；Ctrl+O 保留各条原生记录，不混入文件读取数。
 - 修订 14 让详情提示与最新工具调用同步切换，避免文件预览结束后短暂露出上一工具的提示。同一工具内的进度仍使用原生 700 ms 节流。
@@ -19,15 +36,15 @@ Windows x64 上的 Claude Code 显示补丁：将普通 `Write`、`Edit`、`Note
 
 非官方项目。仓库仅提供补丁脚本，不包含 Claude Code 可执行文件、原版备份或提取出的完整源码；补丁在本机已有安装上生成。
 
-## 环境
+## 兼容范围
 
-Windows x64、原生 `claude.exe`、fullscreen 终端界面；Python 3.10+ 和 Node.js 20+ 均能在终端运行。
+适用于 Windows x64 原生 `claude.exe` 的 fullscreen 终端界面。
 
 已在 2.1.311、2.1.316、2.1.322、2.1.328 和 2.1.332 上运行适配回归测试。最新真实终端验证版本为 **2.1.332**。各版本的测试范围见 `VERIFICATION.md`。
 
-## 安装
+## 从源码安装
 
-下载仓库 ZIP 并解压，或克隆仓库：
+本方式需要终端可调用 Python 3.10+ 和 Node.js 20+。下载仓库 ZIP 并解压，或克隆仓库：
 
 ```powershell
 git clone https://github.com/SinCircle/claude-write-fold.git
@@ -88,6 +105,7 @@ python .\inject.py --source 'C:\path\to\claude.exe' --check
 - `inject.py`：安装检测、备份、容器重建、验证、安装和恢复。
 - `adapter.mjs`：两套分组结构适配、结果预览、圆点可见性修复、后台命令结果通知合并和 Agent 面板间距。
 - 三个 `.cmd`：升级注入、独立启动、恢复入口。
+- `release/` 包含一键安装器入口和打包脚本。在 Windows x64 上运行 `python release/build_windows.py`，脚本会下载并校验固定版本的官方运行时，再使用系统 .NET Framework 编译器将安装器写入 `dist/`。
 - `vendor/acorn.mjs`：随包提供的解析器，许可见 `vendor/ACORN-LICENSE`。
 - `tests/`：对本机原版进行结构适配、变量改名及拒绝条件测试。
 - `VERIFICATION.md`：测试范围及边界；`verification/animation-validation.json`：闪烁对照结果。

@@ -13,7 +13,8 @@ import sys
 import tempfile
 import time
 
-ROOT = Path(__file__).resolve().parent
+APP = Path(__file__).resolve().parent
+ROOT = Path(os.environ.get('CLAUDE_WRITE_FOLD_HOME') or APP).resolve()
 MAGIC = b'\n---- Bun! ----\n'
 
 
@@ -94,7 +95,8 @@ def select_modules(info):
         f = module['fields']
         source = info['graph'][f[2]:f[2]+f[3]]
         if b'write-fold:' in source or b'function writeFoldLivePreview(' in source:
-            raise RuntimeError('The selected source already contains Write Fold. Select the original installation.')
+            raise RuntimeError('This executable already contains Write Fold. Run setup from the directory with '
+                               'the matching install.json and backup_org, or restore the original there first.')
         if all(word in source for word in (b'latestDisplayHint', b'isSearchOrReadCommand', b'scratchpadWriteCount', b'accountMemorySearchCount')):
             candidates['grouping'].append(module)
         if all(word in source for word in (b'latestDisplayHint', b'isActiveGroup', b'ToolGroup', b'progressMessagesByToolUseID', b'editFileCount')):
@@ -267,7 +269,7 @@ def restore_main(installed):
 def build(source, check_only=False, quiet=False):
     raw = source.read_bytes()
     source_hash = digest(raw)
-    patch_hash = digest(Path(__file__).read_bytes()+(ROOT/'adapter.mjs').read_bytes()+(ROOT/'vendor/acorn.mjs').read_bytes())
+    patch_hash = digest(Path(__file__).read_bytes()+(APP/'adapter.mjs').read_bytes()+(APP/'vendor/acorn.mjs').read_bytes())
     state_path = ROOT/'current.json'
     if not check_only and state_path.exists():
         old = json.loads(state_path.read_text(encoding='utf8'))
@@ -277,7 +279,8 @@ def build(source, check_only=False, quiet=False):
             if not quiet:
                 print(f'Already current: {old["version"]}\n{target}')
             return target
-    node = shutil.which('node.exe') or shutil.which('node')
+    bundled_node = APP/'runtime/node/node.exe'
+    node = str(bundled_node) if bundled_node.is_file() else (shutil.which('node.exe') or shutil.which('node'))
     require(node, 'Node.js is required for structural compatibility checks.')
     info = graph_info(raw)
     selected = select_modules(info)
@@ -298,7 +301,7 @@ def build(source, check_only=False, quiet=False):
             manifest['modules'].append({'kind': kind, 'input': str(src), 'output': str(out)})
         manifest_path = temporary/'manifest.json'
         manifest_path.write_text(json.dumps(manifest), encoding='utf8')
-        checked_process([node, str(ROOT/'adapter.mjs'), str(manifest_path)], timeout=120)
+        checked_process([node, str(APP/'adapter.mjs'), str(manifest_path)], timeout=120)
         adapter_report = json.loads((temporary/'adapter-report.json').read_text(encoding='utf8'))
         patches = [(selected[entry['kind']], Path(entry['output']).read_bytes()) for entry in manifest['modules']]
         candidate = rebuild(raw, info, patches)
