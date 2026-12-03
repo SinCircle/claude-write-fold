@@ -41,7 +41,12 @@ def main():
         indicator_path.write_bytes(indicators[0])
         inputs.append(str(indicator_path))
         result = subprocess.run([node, '--expose-gc', str(ROOT/'tests/test-adapter.mjs'), *inputs], timeout=180)
-        return result.returncode
+        if result.returncode:
+            return result.returncode
+        fields = selected['footer']['fields']
+        footer_path = Path(directory)/'footer.mjs'
+        footer_path.write_bytes(info['graph'][fields[2]:fields[2]+fields[3]])
+        return subprocess.run([node, str(ROOT/'tests/test-footer.mjs'), str(footer_path)], timeout=60).returncode
 
 
 if __name__ == '__main__':

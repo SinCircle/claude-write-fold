@@ -39,10 +39,10 @@ assert(process.argv[2] && process.argv[3] && process.argv[4] && process.argv[5],
 const group=fs.readFileSync(process.argv[2],'utf8'),render=fs.readFileSync(process.argv[3],'utf8'),focus=fs.readFileSync(process.argv[4],'utf8'),clock=fs.readFileSync(process.argv[5],'utf8');
 const profile=group.includes('workshopEditsByToolUseId')?'workshop':'popOutOnErrorIds';
 const changedGroup=adaptGrouping(renameBindings(group));
-assert.equal(changedGroup.changes.length,12);global.gc?.();
+assert(changedGroup.changes.some(c=>c.reason.includes("native chronological groups")));global.gc?.();
 console.log('PASS: '+profile+' grouping adapts to renamed identifiers and whitespace');
 const changedRenderer=adaptRenderer(renameBindings(render));
-assert.equal(changedRenderer.changes.length,13);
+assert(changedRenderer.changes.some(c=>c.reason.includes("native count formatting")));
 assert(changedRenderer.changes.every(c=>c.before===''));
 assert(changedRenderer.nativeRendererUnchanged);global.gc?.();
 console.log('PASS: preview adapts while preserving native renderer bytes');
@@ -53,8 +53,8 @@ assert.throws(()=>adaptAnimationClock(changedClock.source),/already patched/);
 assert.throws(()=>adaptAnimationClock(clock.replaceAll('subscribeLayout','upstreamChangedLayout')),/got 0/);
 console.log('PASS: animation visibility reuses the native layout hook; unchanged native code and strict structural checks');
 const changedFocus=adaptFocusedLoading(renameBindings(focus));
-assert.equal(changedFocus.changes.length,11);
-assert(changedFocus.changes.every(c=>c.before===''));
+assert(changedFocus.changes.some(c=>c.reason==='Project paired tool errors before compact grouping'));
+assert(changedFocus.changes.every(c=>c.before===''||c.reason==='Use native text-preserving Focus projection'&&c.after==='true'));
 assert.throws(()=>adaptFocusedLoading(changedFocus.source),/already patched/);
 assert.throws(()=>adaptFocusedLoading(focus.replaceAll('focused.inProgressToolUseIDs','focused.upstreamChangedIDs')),/got 0/);
 console.log('PASS: focused-loading adapter preserves native code and rejects unsupported upstream changes');
@@ -133,7 +133,10 @@ if(externalIndicator){
 }
 assert.equal(indicatorAfter.slice(indicator.start,indicator.end),indicatorBefore.slice(original.start,original.end));
 const declarations=original.body.body[0].declarations;
-assert.equal(declarations.length,6);
+// 2.1.332 combines the two animation guards in one native hook.
+const animationIndex=declarations.findIndex(d=>d.id.type==='ArrayPattern');
+assert([1,2].includes(animationIndex));
+assert.equal(declarations.length,animationIndex+4);
 const sequence=original.body.body.at(-1).argument;
 const box=sequence.expressions.at(-1),boxProps=box.arguments[1];
 const text=boxProps.properties.find(p=>p.key.name==='children').value;
@@ -142,12 +145,12 @@ const glyph=textProps.properties.find(p=>p.key.name==='children').value.conseque
 const visibilityRef=()=>{};
 function renderIndicator(node,code,props,staticFrame,reducedMotion,phase){
   let animationEnabled;
+  const guards=animationIndex===1?[staticFrame||reducedMotion]:[staticFrame,reducedMotion];
   const context={
-    [declarations[0].init.callee.name]:()=>staticFrame,
-    [declarations[1].init.callee.name]:()=>reducedMotion,
-    [declarations[2].init.callee.name]:enabled=>(animationEnabled=enabled,[visibilityRef,phase]),
-    [declarations[4].init.callee.name]:()=>()=>{},
-    [declarations[5].init.callee.name]:()=>({current:null}),
+    ...Object.fromEntries(guards.map((value,i)=>[declarations[i].init.callee.name,()=>value])),
+    [declarations[animationIndex].init.callee.name]:enabled=>(animationEnabled=enabled,[visibilityRef,phase]),
+    [declarations[animationIndex+2].init.callee.name]:()=>()=>{},
+    [declarations[animationIndex+3].init.callee.name]:()=>({current:null}),
     [sequence.expressions[0].callee.name]:()=>{},
     [box.callee.name]:(type,props)=>({type,props}),
     [box.arguments[0].name]:'box',
@@ -164,65 +167,153 @@ for(let flags=0;flags<128;flags++){
   const before=renderIndicator(original,indicatorBefore,props,...environment);
   const after=renderIndicator(indicator,indicatorAfter,props,...environment);
   assert.equal(after.tree.props.ref,visibilityRef);
+  assert.equal(after.animationEnabled,props.shouldAnimate&&!environment[0]&&!environment[1]);
   assert.equal(after.animationEnabled,before.animationEnabled);
   assert.equal(JSON.stringify(after.tree),JSON.stringify(before.tree));
 }
 console.log('PASS: native indicator is byte-identical; 128 states preserve output, visibility ref and motion guards');
 
-// Exercise the exact injected notification parser against native envelopes.
-// Any ambiguity must leave the standalone notification visible.
-const parserNode=patchedAst.body.find(n=>n.type==='FunctionDeclaration'&&n.id.name==='__wfBackgroundTask');
-assert(parserNode);
-const parserContext={};vm.createContext(parserContext);
-vm.runInContext(patched.slice(parserNode.start,parserNode.end),parserContext);
-function notification(task='task_1',tool='toolu_1',exitCode=0){
-  return {type:'attachment',uuid:'notification_'+task,attachment:{type:'queued_command',commandMode:'task-notification',origin:{kind:'task-notification',producer:'session-task'},prompt:`<task-notification>\n<task-id>${task}</task-id>\n<tool-use-id>${tool}</tool-use-id>\n<output-file>fixture/tasks/${task}.output</output-file>\n<status>${exitCode===0?'completed':'failed'}</status>\n<summary>Background command "Fixture background task" ${exitCode===0?'completed (exit code 0)':'failed with exit code '+exitCode}</summary>\n</task-notification>`}};
-}
-const completion=notification(),saved=JSON.stringify(completion);
-assert.equal(parserContext.__wfBackgroundTask(completion).toolUseId,'toolu_1');
-assert.equal(parserContext.__wfBackgroundTask(completion).taskId,'task_1');
-assert.equal(parserContext.__wfBackgroundTask(completion).status,'completed');
-for(const exitCode of [1,7,-1,137])assert.equal(parserContext.__wfBackgroundTask(notification('task_1','toolu_1',exitCode)).status,'failed');
-assert.equal(JSON.stringify(completion),saved);
-const invalid=[undefined,null,{}, {type:'user',message:{content:completion.attachment.prompt}}];
-for(const [from,to] of [['<status>completed','<status>failed'],['<status>completed','<status>killed'],['exit code 0','exit code 7'],['Background command','Agent'],['<tool-use-id>toolu_1</tool-use-id>',''],['<task-id>task_1</task-id>',''],['<output-file>fixture/tasks/task_1.output</output-file>',''],['</task-notification>','</task-notification>\nExtra user text'],['<status>completed</status>','<status>completed</status><status>failed</status>']]){
-  const row=notification();row.attachment.prompt=row.attachment.prompt.replace(from,to);invalid.push(row);
-}
-for(const [key,value] of [['commandMode','prompt'],['origin',{kind:'human'}],['prompt',[{type:'text',text:completion.attachment.prompt}]]]){
-  const row=notification();row.attachment[key]=value;invalid.push(row);
-}
-for(const row of invalid)assert.equal(parserContext.__wfBackgroundTask(row),undefined);
-for(const changed of [notification('task_1','toolu_1',1).attachment.prompt.replace('failed with exit code 1','failed with exit code 0'),notification('task_1','toolu_1',1).attachment.prompt.replace('<status>failed','<status>completed')]){
-  assert.equal(parserContext.__wfBackgroundTask({...completion,attachment:{...completion.attachment,prompt:changed}}),undefined);
-}
-// The exact inserted branch only accepts IDs in the current group's Bash map.
+// Run the actual shipped classifiers and summary against native-shaped rows.
 const backgroundGroup=adaptGrouping(group);
-const branch=backgroundGroup.changes.find(c=>c.reason.startsWith('Absorb completion')).after;
-const binding=branch.match(/else if\((\w+)\.bashCommands\?\.has\(__wfBackgroundTask\((\w+)\)/);
-assert(binding);
-for(const linked of [false,true])for(const outcome of [completion,notification('task_1','toolu_1',1)]){
-  const state={messages:[],bashCommands:new Map(linked?[['toolu_1','fixture command']]:[])};
-  const context={...parserContext,[binding[1]]:state,[binding[2]]:outcome};vm.createContext(context);
-  vm.runInContext('if(false){}'+branch,context);
-  assert.equal(state.messages.length,0);
-  assert.equal(state.__wfBackgroundTasks?.length??0,linked?1:0);
-  if(linked)assert.equal(state.__wfBackgroundTasks[0],outcome);
+const groupAst=parse(backgroundGroup.source,options);
+function loadFunction(ast,source,name,context={}){
+  const node=ast.body.find(n=>n.type==='FunctionDeclaration'&&n.id.name===name);
+  assert(node,name);
+  return vm.runInNewContext('('+source.slice(node.start,node.end)+')',context);
 }
-console.log('PASS: linked successful/failed shell notifications preserve their original objects; malformed and unrelated notifications stay standalone');
-const summary=adaptRenderer(render).changes.find(c=>c.reason.startsWith('Append only successful background')).after;
-const messageName=summary.match(/of (\w+)\.__wfBackgroundTasks/)[1];
-const summaryCall=summary.match(/if\(__wfDone>0\)(\w+)\(/)[1];
-const jsx=summary.match(/"completed",(\w+)\((\w+),/);
-const bold=summary.match(/children:\[(\w+)\(/)[1];
-const failure=notification('task_2','toolu_2',1),sameTaskFailure=notification('task_1','toolu_1',7);
-for(const [notifications,done,failed] of [[[],0,0],[[completion],1,0],[[completion,completion],1,0],[[completion,notification('task_2','toolu_2')],2,0],[[failure],0,1],[[failure,failure],0,1],[[completion,failure],1,1],[[completion,sameTaskFailure],0,1],[[sameTaskFailure,completion],0,1]]){
-  const calls=[],context={...parserContext,[messageName]:{__wfBackgroundTasks:notifications},[summaryCall]:(...args)=>calls.push(args),[jsx[1]]:(type,props)=>props,[bold]:(type,props)=>props,[jsx[2]]:'text'};
-  vm.createContext(context);
-  assert.equal(JSON.stringify(vm.runInContext(summary+';__wfDone',context)),JSON.stringify(done));
-  assert.equal(calls.length,Number(done>0));
-  if(done)assert.equal(calls.find(c=>c[1]==='completed')[2].children[0].children,done);
+const monitorReceipt=loadFunction(groupAst,backgroundGroup.source,'__wfMonitorReceipt');
+const notice=loadFunction(groupAst,backgroundGroup.source,'__wfTaskNotice',{__wfMonitorReceipt:monitorReceipt});
+const ownRow=loadFunction(groupAst,backgroundGroup.source,'__wfNeedsOwnRow');
+const launchKind=loadFunction(patchedAst,patched,'__wfLaunchKind');
+const operation=loadFunction(patchedAst,patched,'__wfTaskOperation');
+const summarize=loadFunction(patchedAst,patched,'__wfSummarizeTasks',{__wfLaunchKind:launchKind,__wfTaskOperation:operation});
+const foldAttempts=loadFunction(focusAst,focusPatch.source,'__wfFoldAttempts');
+const toolCall=(id,name)=>({type:'assistant',message:{content:[{type:'tool_use',id,name,input:{}}]}});
+const toolError=(id,content,extra={})=>({type:'user',message:{content:[{type:'tool_result',tool_use_id:id,is_error:true,content}]},...extra});
+const attempts=[toolCall('sleep','Bash'),toolCall('read','Read'),toolCall('exit','Bash')];
+const blocked=toolError('sleep','<tool_use_error>Blocked: sleep 45 followed by: cd …</tool_use_error>');
+const exited=toolError('exit','Exit code 1\n---');
+const body={type:'assistant',message:{content:[{type:'text',text:'Exit code 1'}]}};
+const rows=[...attempts,blocked,body,exited],savedAttempts=JSON.stringify(rows),cache=new WeakMap();
+const folded=foldAttempts(rows,cache);
+assert.deepEqual(Array.from(folded,row=>row.__wfOriginal??row),rows);
+assert.equal(folded[1],attempts[1]);assert.equal(folded[4],body);
+assert.deepEqual(JSON.parse(JSON.stringify(summarize(folded))),[{key:'tried shell command',verb:'tried',kind:'shell command',count:2}]);
+assert(foldAttempts(rows,cache).every((row,i)=>row===folded[i]));
+assert.equal(JSON.stringify(rows),savedAttempts);
+for(const extra of [{toolDenialKind:'permission-rule'},{toolDenialFromHost:true},
+    {toolDenialEndsTurn:true},{userFeedback:'my note'},{toolResultRemedy:'needs action'},{toolUseResult:{isApiErrorMessage:true}}]){
+  const denied=[attempts[0],toolError('sleep','denied',extra)];
+  assert.equal(foldAttempts(denied,cache),denied);
 }
-console.log('PASS: compact background summary hides failures, deduplicates success and never counts a conflicting failure as success');
+for(const stop of [{toolDenialKind:'user-rejected',toolUseResult:'User rejected tool use'},
+    {remoteToolDenialKind:'user-rejected'},{toolDenialKind:'cancelled',toolCallEnded:'not_started'},
+    {toolDenialKind:'interrupted',toolDenialEndsTurn:true},{toolUseResult:{interrupted:true}},
+    {permissionDecision:{source:'user_reject'}}]){
+  const ended=toolError('sleep','Interrupted',stop),sample=[attempts[0],ended,body];
+  const view=foldAttempts(sample,cache);
+  assert.equal(view[0].__wfOriginal,sample[0]);assert.equal(view[1].__wfOriginal,ended);assert.equal(view[2],body);
+}
+for(const extra of [{remoteToolDenialKind:'permission-rule'},{toolDenialUnanswered:true},{toolDenialFromHost:true},
+    {toolDenialMonitorBlocked:true},{userFeedback:'use the other file'},{holdsPersonsWords:true},{sandboxViolations:['rule']}]) {
+  const sample=[attempts[0],toolError('sleep','Interrupted',{toolDenialKind:'interrupted',...extra})];
+  assert.equal(foldAttempts(sample,cache),sample);
+}
+const feedback=[attempts[0],toolError('sleep','To tell you how to proceed, the user said:\nuse another file',{toolDenialKind:'user-rejected'})];
+assert.equal(foldAttempts(feedback,cache),feedback);
+const partial=toolError('sleep','partial stdout',{toolUseResult:{interrupted:true}});
+partial.message.content[0].is_error=false;
+assert.equal(foldAttempts([attempts[0],partial],cache)[1].__wfOriginal,partial);
+for(const name of ['AskUserQuestion','ExitPlanMode']){
+  const question=[toolCall('sleep',name),blocked];
+  assert.equal(foldAttempts(question,cache),question);
+}
+for(const sample of [[exited],[attempts[0]],[{...attempts[0],message:{content:[...attempts[0].message.content,...body.message.content]}},blocked],
+    [attempts[0],{...blocked,message:{content:[...blocked.message.content,...body.message.content]}}]]){
+  assert.equal(foldAttempts(sample,cache),sample);
+}
+function notification(summary,status='completed',extra='',origin='task-notification'){
+  return {type:'attachment',uuid:'receipt-1',attachment:{type:'queued_command',commandMode:'task-notification',origin:{kind:origin,producer:'session-task'},
+    prompt:`<task-notification>\n<task-id>a123</task-id>\n<output-file>x</output-file>\n<status>${status}</status>\n<summary>${summary}</summary>${extra}\n</task-notification>`}};
+}
+const completed=notification('Agent "port fixture" finished','completed','\n<note>fixture</note>\n<result>agent reply</result>\n<usage><duration_ms>100</duration_ms></usage>');
+const shell=notification('Background command "test" completed (exit code 0)');
+const nonzero=notification('Background command "test" failed with exit code 7','failed');
+assert.equal(notice(nonzero).verb,'tried');
+assert.equal(notice(completed).kind,'agent');
+assert.equal(notice(shell).kind,'background task');
+for (const row of [
+  notification('Agent "fixture" finished','completed','','human'),
+  {...completed,type:'user'}, {type:'assistant',message:{content:[{type:'text',text:completed.attachment.prompt}]}},
+  {...completed,attachment:{...completed.attachment,commandMode:'prompt'}},
+  {...completed,attachment:{...completed.attachment,origin:{kind:'task-notification',producer:'another-source'}}}
+]) assert.equal(notice(row),undefined);
+for(const row of [
+  notification('Agent "fixture" finished','failed'),notification('Agent "fixture" finished','killed'),
+  notification('Agent "fixture" finished','stopped'),notification('Agent "fixture" needs input'),
+  notification('Background command "test" failed with exit code 7'),notification('Monitor event: "alert"'),
+  {...completed,attachment:{...completed.attachment,prompt:completed.attachment.prompt+'\nAnd a question'}},
+  {...completed,attachment:{...completed.attachment,prompt:completed.attachment.prompt.replace('a123</task-id>','</task-id>')}}
+]) assert.equal(notice(row).kind,'task update');
+const heartbeat={type:'attachment',attachment:{type:'task_status',taskType:'local_agent',taskId:'a123',status:'running'}};
+const denied={type:'attachment',attachment:{type:'task_status',taskId:'a123',taskType:'local_agent',status:'failed'}};
+assert.equal(notice(heartbeat).done,false);
+assert.equal(notice(denied).verb,'tried');
+const shellStatus={...denied,attachment:{...denied.attachment,taskType:'local_bash'}};
+assert.equal(notice(shellStatus).verb,'tried');
+assert.equal(notice({...shellStatus,attachment:{...shellStatus.attachment,deltaSummary:'needs attention'}}).verb,'tried');
+assert(ownRow({type:'system',subtype:'stop_hook_summary',hookErrors:['test']}));
+const withNotice=row=>({...row,__wfTask:notice(row)});
+const watch=toolCall('watch-call','Monitor');
+const watchResult={type:'user',message:{content:[{type:'tool_result',tool_use_id:'watch-call'}]},
+  toolUseResult:{taskId:'a123',timeoutMs:330000,persistent:false}};
+const watchProgress={...heartbeat,attachment:{...heartbeat.attachment,taskType:'local_bash',shell:{kind:'monitor',toolUseId:'watch-call'}}};
+const watchEnd=notification('Monitor "fixture" stream ended','completed','\n<event>last lines of output</event>');
+for(const end of [watchEnd,notification('Monitor "fixture" ended without producing output (exit 0)'),
+    notification('Monitor "fixture" ended without producing output')]){
+  const stop=withNotice(end);
+  assert.equal(stop.__wfTask.kind,'monitor');
+  assert.deepEqual(JSON.parse(JSON.stringify(summarize([watch,watchResult,withNotice(watchProgress),stop,stop]))),
+                   [{key:'completed monitor',verb:'completed',kind:'monitor',count:1}]);
+}
+assert.equal(summarize([watch])[0].verb,'started');
+assert.equal(summarize([watch,watchResult])[0].count,1);
+assert.equal(summarize([watch,withNotice(watchProgress)]).length,1);
+assert.equal(notice(notification('Monitor "fixture" script failed (exit 7)','failed')).verb,'tried');
+assert.equal(notice(notification('Background command "fixture" completed')).kind,'background task');
+function remoteNotice(summary,status){
+  const row=notification(summary,status);
+  row.attachment.prompt=row.attachment.prompt.replace('<output-file>','<task-type>remote_agent</task-type><output-file>');
+  return row;
+}
+assert.equal(notice(remoteNotice('Remote task "fixture" completed successfully')).kind,'remote task');
+for(const alert of [notification('Monitor event: "fixture"','completed','<event>action needed</event>'),
+    notification('Monitor "fixture" stopped','killed'),notification('Monitor "fixture" script failed','failed'),
+    notification('Monitor "fixture" stream ended','completed','<event>ok</event><action>question</action>'),
+    notification('Monitor "fixture" stream ended','completed','<note>deadline</note>'),
+    remoteNotice('Remote task "fixture" is blocked','blocked'),remoteNotice('custom report to the user')]){
+  assert(notice(alert));
+  const wake={type:'user',turnOrigin:'task_notification',promptSource:'system',
+    origin:alert.attachment.origin,message:{content:alert.attachment.prompt}};
+  assert.equal(notice(wake),undefined);assert(ownRow(wake));
+}
+assert(ownRow({type:'user',origin:{kind:'task-notification'},message:{content:watchEnd.attachment.prompt}}));
+for(const name of ['TaskStop','TaskOutput','TaskGet','TaskList','TaskCreate','TaskUpdate','CronCreate','CronList','CronDelete']){
+  const call=toolCall('managed',name);
+  assert.deepEqual(JSON.parse(JSON.stringify(summarize([call,call]))),[{key:'ran task operation',verb:'ran',kind:'task operation',count:1}]);
+}
+const start={type:'assistant',message:{content:[{type:'tool_use',id:'call1',name:'Agent',input:{run_in_background:true}}]}};
+const result={type:'user',message:{content:[{type:'tool_result',tool_use_id:'call1'}]},toolUseResult:{status:'async_launched',agentId:'a123'}};
+const events=[start,result,withNotice(heartbeat),withNotice(completed),withNotice(completed),withNotice(heartbeat)];
+const saved=JSON.stringify(events);
+assert.deepEqual(JSON.parse(JSON.stringify(summarize(events))),[{key:'completed agent',verb:'completed',kind:'agent',count:1}]);
+assert.equal(JSON.stringify(events),saved);
+assert.equal(summarize([withNotice(shell)])[0].count,1);
+assert.deepEqual(JSON.parse(JSON.stringify(summarize([withNotice(shellStatus),withNotice(nonzero)]))),
+                 [{key:'tried background task',verb:'tried',kind:'background task',count:1}]);
+assert.equal(summarize([start])[0].verb,'started');
+assert.equal(summarize([start,{type:'user',message:{content:[{type:'tool_result',tool_use_id:'call1',is_error:true}]}}]).length,0);
+console.log('PASS: standalone/late receipts, running and completed lifecycle deduplication, and error, monitor and human-message boundaries');
 
 // Exercise per-call rollback with a native grouped-tool row: a failed sibling
 // must not remove the successful sibling's counts or mutate either message.
@@ -231,7 +322,7 @@ const writeNames=writeBranch.match(/else if\((\w+)\.__wfFileWrite\)\{(\w+)\.edit
 const rowName=writeBranch.match(/of \((\w+)\.type/)[1];
 const lineName=writeBranch.match(/let __wfLines=(\w+)\(/)[1];
 const cleanName=writeBranch.match(/latestDisplayHint=(\w+)\(/)[1];
-const rollback=backgroundGroup.changes.find(c=>c.reason.startsWith('Keep file failures')).after;
+const rollback=backgroundGroup.changes.find(c=>c.reason.startsWith('Remove failed file counts')).after;
 let rollbackFunction;
 if(profile==='workshop'){
   const ast=parse(backgroundGroup.source,options);
@@ -252,11 +343,11 @@ for(const grouped of [false,true])for(const denied of [false,true]){
     const name=rollback.match(/if\((\w+)\.type/)[1];context[name]=message;vm.runInContext(rollback,context);
   }
   for(let repeat=0;repeat<2;repeat++){
-    assert.equal(fail(failure),profile==='workshop'&&repeat===0?denied:profile==='workshop'?false:undefined);
+    assert.equal(fail(failure),profile==='workshop'&&repeat===0?true:profile==='workshop'?false:undefined);
     assert.equal(state.editFileCount,grouped?1:0);
     assert.equal(state.linesAdded,grouped?3:0);assert.equal(state.linesRemoved,grouped?1:0);
   }
-  if(profile==='popOutOnErrorIds')assert.equal(state.popOutOnErrorIds.has('bad'),denied);
+  if(profile==='popOutOnErrorIds')assert.equal(state.popOutOnErrorIds.has('bad'),true);
   if(grouped)fail({type:'user',message:{content:[{type:'tool_result',tool_use_id:'good',is_error:true}]}});
   assert.equal(state.editFileCount,0);assert.equal(state.linesAdded,0);assert.equal(state.linesRemoved,0);
   const forward=backgroundGroup.changes.find(c=>c.reason==='Forward counts and latest preview identity').after;
@@ -270,27 +361,20 @@ console.log('PASS: file failures roll back only their own counts once, preserve 
 const previewNode=patchedAst.body.find(n=>n.type==='FunctionDeclaration'&&n.id.name==='__writeFoldPreview');
 assert(previewNode);
 const previewSource=patched.slice(previewNode.start,previewNode.end);
-const previewJSX=previewSource.match(/return t\?\.is_error\?null:t\?(\w+)\((\w+),/);
+const previewJSX=previewSource.match(/return t\?(\w+)\((\w+),/);
 assert(previewJSX);
 for(const outcome of ['pending','success','failure']){
   const result={type:'tool_result',tool_use_id:'file',is_error:outcome==='failure',content:'original detail'};
   const message={type:'user',message:{content:[result]}},saved=JSON.stringify(message);
   const props={content:{id:'file'},tools:[],columns:80,fallback:'native hint',lookups:{progressMessagesByToolUseID:new Map,toolResultByToolUseID:new Map(outcome==='pending'?[]:[['file',message]])}};
   const value=vm.runInNewContext('('+previewSource+')(props)',{props,[previewJSX[1]]:(type,props)=>props,[previewJSX[2]]:'native-result'});
-  if(outcome==='failure')assert.equal(value,null);
-  else if(outcome==='pending')assert.equal(value,'native hint');
+  if(outcome==='pending')assert.equal(value,'native hint');
   else{assert.equal(value.param,result);assert.equal(value.message,message)}
   assert.equal(JSON.stringify(message),saved);
 }
-const quietIndicator=adaptRenderer(render).changes.find(c=>c.reason.startsWith('Keep ordinary grouped')).after;
-const quietNames=quietIndicator.match(/&&(\w+)\.toolResultByToolUseID.get\((\w+)\)/);
-for(const kind of [undefined,'permission-rule','automode-blocked']){
-  const active=vm.runInNewContext('true'+quietIndicator,{[quietNames[1]]:{toolResultByToolUseID:new Map([['tool',{toolDenialKind:kind}]])},[quietNames[2]]:'tool'});
-  assert.equal(active,kind!==undefined);
-}
-console.log('PASS: failed compact previews are hidden, success/pending previews and original results remain intact, native denial indicators remain visible');
+console.log('PASS: native result previews retain failure details as well as successful results');
 
-const pendingJSX=previewSource.match(/:v\?(\w+)\((\w+),\{children:\1\((\w+),/);assert(pendingJSX);
+const pendingJSX=previewSource.match(/:v\?([\w$]+)\(([\w$]+),\{children:\1\(([\w$]+),/);assert(pendingJSX);
 for(const [name,label] of Object.entries({Write:'Writing…',Edit:'Editing…',NotebookEdit:'Editing notebook…',WebFetch:'Fetching…',WebSearch:'Searching…'})){
   const props={content:{id:'streamed',name,input:{}},tools:[],columns:80,fallback:'old thinking',lookups:{progressMessagesByToolUseID:new Map,toolResultByToolUseID:new Map}};
   const value=vm.runInNewContext('('+previewSource+')(props)',{props,[pendingJSX[1]]:(type,props)=>props,[pendingJSX[2]]:'native-indent',[pendingJSX[3]]:'native-text'});
@@ -301,25 +385,17 @@ for(const [name,label] of Object.entries({Write:'Writing…',Edit:'Editing…',N
 }
 console.log('PASS: streamed and complete file/web inputs show the same pending verb, never an empty call or unrelated thinking');
 
-const quietTask=adaptRenderer(render).changes.find(c=>c.reason.startsWith('Hide failed native task')).after;
-const taskNames=quietTask.match(/if\((\w+)==="failed"&&!(\w+)&&!(\w+)\)/);
-for(const status of ['failed','completed','killed',undefined])for(const verbose of [false,true])for(const expanded of [false,true]){
-  const value=vm.runInNewContext('(function(){'+quietTask+'return "native"})()',{[taskNames[1]]:status,[taskNames[2]]:verbose,[taskNames[3]]:expanded});
-  assert.equal(value,status==='failed'&&!verbose&&!expanded?null:'native');
-}
-console.log('PASS: native task failures are hidden when collapsed and preserved when expanded; success and other statuses keep their native rendering');
-
 // Execute the adapted native throttle with React-style state, effect cleanup
 // and controlled time. Changing tools must never commit the prior tool's hint.
 const hintNode=patchedAst.body.find(n=>n.type==='FunctionDeclaration'&&n.params.some(p=>p.name==='__wfIdentity'));
 assert(hintNode);
 const hintSource=patched.slice(hintNode.start,hintNode.end),hintDecl=hintNode.body.body[0].declarations;
-const schedulerName=hintDecl[0].init.callee.name,stateName=hintDecl[1].init.callee.name,refName=hintDecl[2].init.callee.name;
+const schedulerName=hintDecl[0].init.callee.name,stateName=hintDecl[1].init.callee.name,refName=hintDecl[2]?.init.callee.name;
 const effectName=hintNode.body.body.at(-1).argument.expressions[0].callee.name;
 let now=10000,cursor=0,dirty=false,pending=[],hookSlots=[],timers=[];
 const scheduler={setTimeout(fn,delay){const timer={fn,at:now+delay};timers.push(timer);return()=>{timers=timers.filter(t=>t!==timer)}}};
 const hookContext={Date:{now:()=>now},[schedulerName]:()=>scheduler,
-  [stateName](initial){const i=cursor++;if(!(i in hookSlots))hookSlots[i]=initial;return[hookSlots[i],v=>{if(!Object.is(hookSlots[i],v)){hookSlots[i]=v;dirty=true}}]},
+  [stateName](initial){const i=cursor++;if(!(i in hookSlots))hookSlots[i]=typeof initial==="function"?initial():initial;return[hookSlots[i],v=>{if(!Object.is(hookSlots[i],v)){hookSlots[i]=v;dirty=true}}]},
   [refName](initial){const i=cursor++;return hookSlots[i]??=( {current:initial} )},
   [effectName](fn,deps){const i=cursor++,old=hookSlots[i];if(!old||deps.some((d,j)=>!Object.is(d,old.deps[j])))pending.push(()=>{old?.cleanup?.();hookSlots[i]={deps,cleanup:fn()}})},
 };

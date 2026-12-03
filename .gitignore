@@ -20,6 +20,7 @@
 /tests/*
 !/tests/check_adapter.py
 !/tests/test-adapter.mjs
+!/tests/test-footer.mjs
 
 !/verification/
 /verification/*
